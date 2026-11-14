@@ -78,6 +78,12 @@
           "text": "筒子骨汤",
           "weight": 1,
           "used": false
+        },
+        {
+          "id": "i27caf80a",
+          "text": "肠粉",
+          "weight": 1,
+          "used": false
         }
       ]
     },
