@@ -141,13 +141,25 @@ class ConfigPatch(BaseModel):
     emoji: Optional[str] = None
 
 
+class SpinRequest(BaseModel):
+    # 请求体: 只需要 config_id。
+    # (2026-12-17 修) 原先用 SpinResult 同时当请求体和响应体, 而 text / index /
+    # angles 都是服务端算出来的输出, 却被标成必填 —— 客户端只传 {config_id} 时
+    # FastAPI 直接返回 422, 接口根本调不通。wheel.md 的接口约定本来就是
+    # 'POST /api/spin {config_id}'。
+    config_id: str
+    # 是否优先只从未中项里抽。None = 服务端默认 (优先未中, 全中则回退全部)。
+    skip_used: Optional[bool] = None
+
+
 class SpinResult(BaseModel):
+    # 响应结构 (纯服务端输出)
     config_id: str
     item_id: Optional[str] = None
-    text: str
-    index: int
+    text: str = ""
+    index: int = 0
     # 各扇区中心角度(度), 前端用它做动画终点, 保证落点与展示一致
-    angles: List[float] = []
+    angles: List[float] = Field(default_factory=list)
 
 
 # ───────────────────────── API: 读取 ─────────────────────────
@@ -162,7 +174,7 @@ def get_configs():
 
 
 @app.post("/api/spin")
-def spin(payload: SpinResult):
+def spin(payload: SpinRequest):
     """服务端预抽结果 (按权重加权随机)。前端也可自己随机, 但走服务端能保证多端一致。"""
     data = _load()
     cfg = _find_config(data, payload.config_id)
@@ -170,7 +182,12 @@ def spin(payload: SpinResult):
     if not items:
         raise HTTPException(status_code=400, detail="该配置还没有关键词")
 
-    pool = [it for it in items if not it.get("used")] or items
+    # (2026-12-17 修) 优先只抽未中项, 前端可用 skip_used 覆盖。
+    # "全部已中时回退全部" 是 wheel.md 明确的 house rule, 保留不变。
+    skip_used = True if payload.skip_used is None else bool(payload.skip_used)
+    pool = [it for it in items if not it.get("used")] if skip_used else list(items)
+    if not pool:
+        pool = list(items)
     weights = [max(1, int(it.get("weight", 1))) for it in pool]
     chosen = random.choices(pool, weights=weights, k=1)[0]
 
@@ -319,20 +336,25 @@ def bulk_items(config_id: str, payload: Dict[str, Any]):
     cfg = _find_config(data, config_id)
     items = cfg.setdefault("items", [])
     added, skipped = [], []
+    skipped_detail = []
     for name in names:
         if len(items) >= MAX_ITEMS:
             break
         if any(it["text"] == name for it in items):
             skipped.append(name)
+            # (2026-12-17 修) 原来只给一个裸名字, 静默丢掉原因;
+            # 现在补上原因, 前端可以告诉用户到底为什么被跳过。
+            skipped_detail.append({"text": name, "reason": "已存在"})
             continue
         if len(name) > 40:
             skipped.append(name)
+            skipped_detail.append({"text": name, "reason": "超过 40 字"})
             continue
         item = _sanitize_item({"text": name})
         items.append(item)
         added.append(item["text"])
     _save(data)
-    return {"added": added, "skipped": skipped, "total": len(items)}
+    return {"added": added, "skipped": skipped, "skipped_detail": skipped_detail, "total": len(items)}
 
 
 @app.post("/api/configs/{config_id}/items/clear_used")

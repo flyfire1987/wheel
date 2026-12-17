@@ -282,19 +282,40 @@ function draw(){
 
 /* ══════════ 旋转动画 ══════════ */
 function pick(){
+  // (2026-12-17 修) 原来算了 weights 却用均匀随机取, 权重从来没生效。
+  // 现在按权重做加权随机: 权重高的扇区被抽中的概率更高。
   const pool = (skipUsed ? items.filter(it=>!it.used) : items);
   const src = pool.length ? pool : items;
   const weights = src.map(it => Math.max(1, it.weight||1));
-  const it = src[Math.floor(Math.random()*src.length)];
-  return items.findIndex(x=>x.id === it.id);
+  const total = weights.reduce((a,b)=>a+b, 0);
+  let r = Math.random()*total;
+  for(let i=0;i<src.length;i++){
+    r -= weights[i];
+    if(r < 0) return items.findIndex(x=>x.id === src[i].id);
+  }
+  return items.findIndex(x=>x.id === src[src.length-1].id);
 }
-function spin(){
+async function spin(){
   if(spinning) return;
   if(!items.length){ toast('请先添加关键词'); return; }
+  if(!cfg){ toast('请先选择配置'); return; }
+  // (2026-12-17 修) spin 改成 async 后, 下面 await 服务端预抽的那段时间里
+  // spinning 还是 false, 用户可以连点两次 -> 转两次、记两条历史。
+  // 所以先把锁占上, 动画开始时再统一设置文案。
+  spinning = true; $('hub').disabled = true;
   ac(); // 解锁音频
   const n = items.length;
   const step = 2*Math.PI/n;          // 弧度
-  const idx = pick();
+  // (2026-12-17 修) 原先前端自己均匀随机, 服务端的加权预抽 /api/spin 从没被调用过
+  // (wheel.md 已知问题 #1: 权重功能失效)。现在优先走服务端加权预抽,
+  // 保证多端一致; 服务端不可用时退回本地加权随机 (pick 也已改成加权)。
+  let idx = pick();
+  try{
+    const r = await api('/api/spin','POST',{config_id:cfg.id, skip_used:skipUsed});
+    if(r && typeof r.index === 'number' && r.index >= 0 && r.index < n) idx = r.index;
+  }catch(e){
+    console.warn('[wheel] 服务端预抽失败, 退回本地加权随机:', e.message);
+  }
   const durMs = 3000 + Math.random()*2000;      // 3~5 秒
   const turns = 5 + Math.floor(Math.random()*3); // 5~7 圈
 
@@ -316,7 +337,7 @@ function spin(){
 
   const t0 = performance.now();
 
-  spinning = true; $('hub').disabled = true; $('hub').textContent = '转…';
+  $('hub').textContent = '转…';
   lastIdx = -1;
   $('result').classList.remove('win');
   $('result').innerHTML = '<div><div class="label">抽中结果</div><div class="val empty">转动中…</div></div>';
